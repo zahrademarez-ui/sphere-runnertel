@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <!-- Empêche le zoom intempestif sur mobile quand on touche l'écran -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Sphere Runner 3D 🟢💨 - Mobile Edition</title>
+  <style>
+    body {
+      margin: 0; overflow: hidden; background: #0f172a;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      user-select: none;
+      -webkit-user-select: none; /* Désactive la sélection de texte sur iPhone */
+      touch-action: manipulation; /* Évite les double-taps gênants sur mobile */
+    }
+
+    /* Interface HUD */
+    #ui {
+      position: absolute; top: 15px; left: 15px;
+      color: white; font-weight: bold; font-size: 18px;
+      text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    /* Indicateur tactile discret pour mobile */
+    #mobile-hint {
+      position: absolute; bottom: 20px; width: 100%;
+      text-align: center; color: rgba(255,255,255,0.5);
+      font-size: 14px; pointer-events: none; z-index: 10;
+    }
+
+    /* Fenêtre Game Over & Leaderboard */
+    #game-over {
+      position: absolute; top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(15, 23, 42, 0.95); border: 3px solid #3b82f6;
+      border-radius: 16px; padding: 20px; text-align: center;
+      color: white; display: none; box-shadow: 0 0 30px rgba(59, 130, 246, 0.4);
+      width: 80%; max-width: 320px; z-index: 20;
+    }
+
+    #game-over h1 { margin: 0 0 10px 0; color: #ef4444; font-size: 26px; }
+    #game-over p { font-size: 16px; margin-bottom: 15px; }
+
+    /* Formulaire Pseudo */
+    .score-input { margin-bottom: 15px; }
+    .score-input input {
+      padding: 8px 10px; border-radius: 8px; border: 1px solid #3b82f6;
+      background: #1e293b; color: white; text-align: center; font-size: 15px;
+      outline: none; width: 55%;
+    }
+    .score-input button {
+      padding: 8px 12px; border-radius: 8px; border: none;
+      background: #3b82f6; color: white; font-weight: bold; cursor: pointer;
+    }
+
+    /* Tableau des scores */
+    #leaderboard {
+      background: #1e293b; border-radius: 10px; padding: 10px;
+      margin: 15px 0; text-align: left; max-height: 140px; overflow-y: auto;
+    }
+    .leader-row {
+      display: flex; justify-content: space-between;
+      padding: 4px 6px; font-size: 13px; border-bottom: 1px solid #334155;
+    }
+    .leader-row:last-child { border-bottom: none; }
+    .leader-rank { font-weight: bold; color: #facc15; }
+
+    .btn-restart {
+      background: #22c55e; color: white; border: none;
+      padding: 10px 20px; border-radius: 30px; font-weight: bold;
+      font-size: 16px; cursor: pointer; box-shadow: 0 4px 0 #15803d;
+      transition: transform 0.1s; margin-top: 10px; width: 100%;
+    }
+    .btn-restart:active { transform: translateY(2px); box-shadow: 0 2px 0 #15803d; }
+  </style>
+
+  <!-- Moteur 3D Three.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+  <div id="ui">
+    🏆 Score : <span id="scoreText">0</span>m | 💎 Gemmes : <span id="gemsText">0</span>
+  </div>
+
+  <div id="mobile-hint">👈 Glisse ton doigt pour tourner 👉</div>
+
+  <div id="game-over">
+    <h1>CRASH ! 💥</h1>
+    <p>Ton Score : <span id="finalScore">0</span>m</p>
+
+    <div class="score-input" id="submitBox">
+      <input type="text" id="playerName" placeholder="Ton Pseudo" maxlength="10">
+      <button onclick="submitScore()">OK</button>
+    </div>
+
+    <div id="leaderboard">
+      <div style="text-align:center; color:#94a3b8;">Chargement du Top...</div>
+    </div>
+
+    <button class="btn-restart" onclick="restartGame()">🔄 Recommencer</button>
+  </div>
+
+  <script>
+    // --- 1. CONFIGURATION DE LA SCÈNE 3D ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0f172a);
+    scene.fog = new THREE.FogExp2(0x0f172a, 0.012);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // --- 2. LUMIÈRES ---
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    dirLight.position.set(10, 20, 10);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    // --- 3. PISTE ET JOUEUR ---
+    const lanes = [-3, 0, 3];
+    let currentLaneIdx = 1;
+
+    const trackGeo = new THREE.BoxGeometry(10, 1, 1000);
+    const trackMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4 });
+    const track = new THREE.Mesh(trackGeo, trackMat);
+    track.position.set(0, -0.5, -450);
+    track.receiveShadow = true;
+    scene.add(track);
+
+    const sphereGeo = new THREE.SphereGeometry(0.8, 32, 32);
+    const sphereMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.2, metalness: 0.5 });
+    const player = new THREE.Mesh(sphereGeo, sphereMat);
+    player.position.set(lanes[currentLaneIdx], 0.8, 0);
+    player.castShadow = true;
+    scene.add(player);
+
+    // --- 4. ÉTATS DU JEU (VITESSE CHILL) ---
+    let gameSpeed = 0.07;
+    let distance = 0;
+    let gemsCount = 0;
+    let isGameOver = false;
+
+    let obstacles = [];
+    let gems = [];
+
+    // --- 5. GÉNÉRATION ---
+    function spawnObstacle(zPos) {
+      const lane = lanes[Math.floor(Math.random() * lanes.length)];
+      const boxGeo = new THREE.BoxGeometry(1.6, 1.6, 1.6);
+      const boxMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.3 });
+      const obstacle = new THREE.Mesh(boxGeo, boxMat);
+      obstacle.position.set(lane, 0.8, zPos);
+      obstacle.castShadow = true;
+      scene.add(obstacle);
+      obstacles.push(obstacle);
+    }
+
+    function spawnGem(zPos) {
+      const lane = lanes[Math.floor(Math.random() * lanes.length)];
+      const gemGeo = new THREE.OctahedronGeometry(0.5);
+      const gemMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.1, metalness: 0.8 });
+      const gem = new THREE.Mesh(gemGeo, gemMat);
+      gem.position.set(lane, 1.0, zPos);
+      gem.castShadow = true;
+      scene.add(gem);
+      gems.push(gem);
+    }
+
+    for (let z = -30; z > -400; z -= 22) {
+      if (Math.random() > 0.3) spawnObstacle(z);
+      else spawnGem(z);
+    }
+
+    // --- 6. CONTRÔLES (CLAVIER + TACTILE / SWIPE) ---
+    function moveLeft() {
+      if (currentLaneIdx > 0 && !isGameOver) currentLaneIdx--;
+    }
+
+    function moveRight() {
+      if (currentLaneIdx < 2 && !isGameOver) currentLaneIdx++;
+    }
+
+    // Contrôles Clavier (PC)
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') moveLeft();
+      else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') moveRight();
+    });
+
+    // Contrôles Tactiles (Mobile) - Détection de Glissement (Swipe)
+    let touchStartX = 0;
+    let touchEndX = 0;
+
+    window.addEventListener('touchstart', (e) => {
+      touchStartX = e.changedTouches[0].screenX;
+    }, false);
+
+    window.addEventListener('touchend', (e) => {
+      touchEndX = e.changedTouches[0].screenX;
+      handleSwipe();
+    }, false);
+
+    function handleSwipe() {
+      const diffX = touchEndX - touchStartX;
+      const minSwipeDistance = 30; // Sensibilité du glissement
+
+      if (Math.abs(diffX) > minSwipeDistance) {
+        if (diffX < 0) {
+          moveLeft(); // Glissé vers la gauche
+        } else {
+          moveRight(); // Glissé vers la droite
+        }
+      }
+    }
+
+    // --- 7. BOUCLE DE JEU ---
+    function animate() {
+      if (!isGameOver) {
+        requestAnimationFrame(animate);
+
+        const targetX = lanes[currentLaneIdx];
+        player.position.x += (targetX - player.position.x) * 0.12;
+        player.rotation.x -= gameSpeed * 0.2;
+
+        gameSpeed += 0.00001;
+        distance += gameSpeed;
+
+        document.getElementById('scoreText').innerText = Math.floor(distance);
+
+        camera.position.set(player.position.x * 0.3, 4, player.position.z + 8);
+        camera.lookAt(player.position.x * 0.3, 1, player.position.z - 5);
+
+        // Obstacles
+        for (let i = obstacles.length - 1; i >= 0; i--) {
+          let obs = obstacles[i];
+          obs.position.z += gameSpeed * 8;
+
+          let dist = player.position.distanceTo(obs.position);
+          if (dist < 1.3) {
+            triggerGameOver();
+          }
+
+          if (obs.position.z > 10) {
+            scene.remove(obs);
+            obstacles.splice(i, 1);
+            spawnObstacle(-400);
+          }
+        }
+
+        // Gemmes
+        for (let i = gems.length - 1; i >= 0; i--) {
+          let g = gems[i];
+          g.position.z += gameSpeed * 8;
+          g.rotation.y += 0.04;
+
+          let dist = player.position.distanceTo(g.position);
+          if (dist < 1.2) {
+            scene.remove(g);
+            gems.splice(i, 1);
+            gemsCount++;
+            document.getElementById('gemsText').innerText = gemsCount;
+            spawnGem(-400);
+          } else if (g.position.z > 10) {
+            scene.remove(g);
+            gems.splice(i, 1);
+            spawnGem(-400);
+          }
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    // --- 8. LEADERBOARD ---
+    let globalScores = JSON.parse(localStorage.getItem('sphere_runner_scores')) || [
+      { name: 'ProGamer', score: 250 },
+      { name: 'Speedy', score: 180 },
+      { name: 'Alex', score: 120 }
+    ];
+
+    function triggerGameOver() {
+      isGameOver = true;
+      const finalScore = Math.floor(distance);
+      document.getElementById('finalScore').innerText = finalScore;
+      document.getElementById('game-over').style.display = 'block';
+      document.getElementById('submitBox').style.display = 'block';
+      
+      displayLeaderboard();
+    }
+
+    function displayLeaderboard() {
+      const container = document.getElementById('leaderboard');
+      globalScores.sort((a, b) => b.score - a.score);
+      
+      let html = '<div style="font-weight:bold; text-align:center; margin-bottom:5px;">🏆 TOP 5 MONDIAL</div>';
+      globalScores.slice(0, 5).forEach((entry, idx) => {
+        html += `
+          <div class="leader-row">
+            <span><span class="leader-rank">#${idx + 1}</span> ${entry.name}</span>
+            <span>${entry.score}m</span>
+          </div>
+        `;
+      });
+      container.innerHTML = html;
+    }
+
+    function submitScore() {
+      const nameInput = document.getElementById('playerName').value.trim();
+      if (!nameInput) return;
+
+      const finalScore = Math.floor(distance);
+      globalScores.push({ name: nameInput, score: finalScore });
+      
+      localStorage.setItem('sphere_runner_scores', JSON.stringify(globalScores));
+      
+      document.getElementById('submitBox').style.display = 'none';
+      displayLeaderboard();
+    }
+
+    function restartGame() {
+      obstacles.forEach(o => scene.remove(o));
+      gems.forEach(g => scene.remove(g));
+      obstacles = [];
+      gems = [];
+
+      currentLaneIdx = 1;
+      player.position.x = lanes[1];
+      gameSpeed = 0.07;
+      distance = 0;
+      gemsCount = 0;
+      isGameOver = false;
+
+      document.getElementById('gemsText').innerText = '0';
+      document.getElementById('game-over').style.display = 'none';
+
+      for (let z = -30; z > -400; z -= 22) {
+        if (Math.random() > 0.3) spawnObstacle(z);
+        else spawnGem(z);
+      }
+
+      animate();
+    }
+
+    // Redimensionnement automatique si on tourne le téléphone
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+</html>
